@@ -13,6 +13,7 @@ that each ticked label really reaches every reader.
 import os
 import re
 import tempfile
+from threading import Thread
 
 import pytest
 from werkzeug.datastructures import MultiDict
@@ -184,6 +185,96 @@ def test_custom_needs_its_description_and_keeps_it_on_the_custom_row_only(client
         'Tyre change': '',
         'Brake adjustment': '',
     }
+
+
+@pytest.mark.parametrize('touch', [False, True], ids=['desktop-keyboard', 'mobile-touch'])
+def test_service_dropdown_submits_only_checked_types(client, app, touch):
+    from playwright.sync_api import expect, sync_playwright
+    from werkzeug.serving import make_server
+
+    trailer_id = _seed_trailer(app)
+    login(client)
+    cookie = client.get_cookie(app.config['SESSION_COOKIE_NAME'])
+    assert cookie is not None
+    server = make_server('127.0.0.1', 0, app)
+    origin = f'http://127.0.0.1:{server.server_port}'
+    worker = Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel='chrome', headless=True)
+            page = browser.new_page(
+                viewport={'width': 390 if touch else 1440, 'height': 900},
+                is_mobile=touch, has_touch=touch,
+            )
+            page.context.add_cookies([{'name': cookie.key, 'value': cookie.value, 'url': origin}])
+            page.goto(f'{origin}/day-report?day={TODAY}&branch=1')
+            form = page.locator('.trailer-service-form')
+            dropdown = form.locator('details')
+            summary = dropdown.locator('summary')
+            options = dropdown.get_by_role('checkbox', include_hidden=True)
+            product = form.locator('[name=product_id]')
+            custom = form.get_by_role('textbox', name='Custom service done', include_hidden=True)
+            submit = form.get_by_role('button', name='Add trailer')
+
+            expect(summary).to_contain_text('0 selected')
+            assert options.count() == len(trailer_service.TRAILER_SERVICE_TYPES)
+            expect(options.first).to_be_hidden()
+            assert dropdown.evaluate('el => el.offsetHeight') <= 66
+            assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+
+            product.select_option(str(trailer_id))
+            submit.tap() if touch else submit.press('Enter')
+            expect(form.locator('#trailer-service-error')).to_be_visible()
+            expect(summary).to_be_focused()
+            assert _rows(app) == []
+
+            # Close and reopen with the same input method staff use on each viewport.
+            summary.tap() if touch else summary.press('Enter')
+            expect(options.first).to_be_hidden()
+            summary.tap() if touch else summary.press('Space')
+            expect(options.first).to_be_visible()
+            assert dropdown.locator('.service-type-list').evaluate('el => el.scrollHeight > el.clientHeight')
+            if touch:
+                options.first.tap()
+                summary.tap()
+            else:
+                page.keyboard.press('Tab')
+                expect(options.first).to_be_focused()
+                page.keyboard.press('Space')
+                page.keyboard.press('Escape')
+                expect(summary).to_be_focused()
+            expect(options.first).to_be_hidden()
+            expect(summary).to_contain_text('1 selected')
+            submit.tap() if touch else submit.press('Enter')
+            expect(page.get_by_text(f'Trailer service and maintenance saved for {TODAY}', exact=True)).to_be_visible()
+            assert [row['service_type'] for row in _rows(app)] == ['Bearing service']
+
+            product.select_option(str(trailer_id))
+            summary.tap() if touch else summary.press('Enter')
+            for name in ('Tyre change', 'Brake adjustment', 'Custom', 'Tyre change', 'Custom'):
+                option = dropdown.get_by_role('checkbox', name=name, exact=True)
+                option.tap() if touch else option.press('Space')
+            expect(custom).to_be_hidden()
+            expect(summary).to_contain_text('1 selected')
+            option = dropdown.get_by_role('checkbox', name='Custom', exact=True)
+            option.tap() if touch else option.press('Space')
+            expect(custom).to_be_visible()
+            expect(custom).to_have_attribute('required', '')
+            custom.fill('Fitted a customer bracket')
+            summary.tap() if touch else option.press('Escape')
+            expect(summary).to_contain_text('2 selected')
+            expect(options.first).to_be_hidden()
+            submit.tap() if touch else submit.press('Enter')
+            expect(page.get_by_text(f'2 trailer service lines saved for {TODAY}', exact=True)).to_be_visible()
+            assert [(row['service_type'], row['custom_description']) for row in _rows(app)] == [
+                ('Bearing service', ''), ('Brake adjustment', ''), ('Custom', 'Fitted a customer bracket'),
+            ]
+            browser.close()
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
 
 
 # --- every reader shows every label -----------------------------------------

@@ -1,6 +1,6 @@
 """Ticket ABI-341953341 - the trailer service / maintenance type list.
 
-The dashboard's "Service / maintenance type" select, its server-side
+The day report's "Service / maintenance type" dropdown, its server-side
 validation and the day report all read the one list in
 ``trailer_service.TRAILER_SERVICE_TYPES``.  The owner asked for six new brake
 and axle jobs to be offered and for "Mechanism repairs" to be dropped.
@@ -121,11 +121,13 @@ def test_dashboard_offers_new_labels_in_order_without_mechanism_repairs(client, 
     # Ticket ABI-341953339 moved the day-end panels onto /day-report.
     body = client.get('/day-report?branch=1').get_data(as_text=True)
     assert 'Service / maintenance type' in body
-    # Ticket ABI-341953342 replaced the single-value select with a tick-any group
-    # of checkboxes that post the same ``service_type`` field, one per tick.
-    assert '<select name="service_type"' not in body
-    group = body[body.index('data-trailer-service-types'):]
-    group = group[:group.index('</fieldset>')]
+    # Every checked value still posts as its own field inside the dropdown.
+    dropdown = re.search(r'<details class="trailer-service-types" data-trailer-service-types>(.*?)</details>',
+                         body, re.S)
+    assert dropdown is not None
+    group = dropdown.group(1)
+    assert '<summary>Service / maintenance type' in group
+    assert '0 selected' in group
     offered = [html.unescape(value) for value in re.findall(r'name="service_type" value="([^"]*)"', group)]
     assert offered == EXPECTED_LIST
     assert 'Mechanism repairs' not in body
