@@ -129,7 +129,7 @@ def test_day_report_places_pos_cashup_after_cash_up_and_before_spare_wheel_count
     assert cash_up < pos < spare
     panel = body[pos:body.index('</section>', pos)]
     assert 'action="/cash-up/pos"' in panel
-    assert 'name="counted_card"' in panel
+    assert 'type="number" step="0.01" name="counted_card"' in panel
     assert 'Expected card total' in panel
     assert 'R275.00' in panel
     assert 'Save POS cashup' in panel
@@ -153,16 +153,23 @@ def test_all_branches_pos_cashup_is_read_only_aggregate(client, app):
 
 def test_crafted_all_branches_pos_post_is_refused(client, app):
     login(client, app)
-    body = client.post('/cash-up/pos', data={'day': TODAY, 'branch': 'all', 'counted_card': '10'}, follow_redirects=True).get_data(as_text=True)
+    body = client.post('/cash-up/pos', data={'day': TODAY, 'branch': 'all', 'counted_card': '-10'}, follow_redirects=True).get_data(as_text=True)
     assert 'Select a branch to save POS cashup' in body
     assert cash_rows(app) == []
 
 
-def test_pos_cashup_rejects_junk_negative_and_future_day(client, app):
+@pytest.mark.parametrize('amount', ['', 'x', 'nan', 'inf', '-inf', '1e309'])
+def test_pos_cashup_rejects_invalid_amounts(client, app, amount):
     login(client, app)
-    assert 'Enter the POS card total counted for the day' in client.post('/cash-up/pos', data={'day': TODAY, 'branch': '1', 'counted_card': 'x'}, follow_redirects=True).get_data(as_text=True)
-    assert 'Counted POS card total cannot be negative' in client.post('/cash-up/pos', data={'day': TODAY, 'branch': '1', 'counted_card': '-5'}, follow_redirects=True).get_data(as_text=True)
-    assert 'Cash up today or a past day only' in client.post('/cash-up/pos', data={'day': FUTURE, 'branch': '1', 'counted_card': '5'}, follow_redirects=True).get_data(as_text=True)
+    body = client.post('/cash-up/pos', data={'day': TODAY, 'branch': '1', 'counted_card': amount}, follow_redirects=True).get_data(as_text=True)
+    assert 'Enter the POS card total counted for the day' in body
+    assert cash_rows(app) == []
+
+
+def test_pos_cashup_rejects_future_day(client, app):
+    login(client, app)
+    body = client.post('/cash-up/pos', data={'day': FUTURE, 'branch': '1', 'counted_card': '-5'}, follow_redirects=True).get_data(as_text=True)
+    assert 'Cash up today or a past day only' in body
     assert cash_rows(app) == []
 
 
@@ -171,10 +178,10 @@ def test_staff_cannot_widen_pos_cashup_to_another_depot(client, app):
     seed_payment(app, 100, 'card', branch_id=1, number='ORD-POS-1')
     seed_payment(app, 220, 'card', branch_id=2, number='ORD-POS-2')
     login(client, app, 'Depot Two Clerk', 'staff123')
-    client.post('/cash-up/pos', data={'day': TODAY, 'branch': '1', 'counted_card': '210'}, follow_redirects=True)
+    client.post('/cash-up/pos', data={'day': TODAY, 'branch': '1', 'counted_card': '-10'}, follow_redirects=True)
 
     rows = cash_rows(app)
-    assert rows == [{'branch_id': 2, 'business_day': TODAY, 'counted_card': 210.0, 'counted_cash': None}]
+    assert rows == [{'branch_id': 2, 'business_day': TODAY, 'counted_card': -10.0, 'counted_cash': None}]
     assert summary(app, branch_id=2)['expected_card'] == 220.0
 
 

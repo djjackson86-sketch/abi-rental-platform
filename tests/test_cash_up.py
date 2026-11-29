@@ -1509,7 +1509,12 @@ def test_writing_the_cash_up_note_releases_the_block(client, app, monkeypatch):
     assert _popup_messages(body) == [], 'no pop-up once the reason is written'
 
 
-def test_an_over_pos_cashup_without_a_note_blocks_the_day_report(client, app, monkeypatch):
+@pytest.mark.parametrize(('refund', 'counted', 'message', 'variance'), [
+    (0, '510', POS_OVER, 'over by R10.00'),
+    (600, '-90', POS_OVER, 'over by R10.00'),
+    (600, '-110', POS_SHORT, 'short by R10.00'),
+])
+def test_a_pos_cashup_mismatch_without_a_note_blocks_the_day_report(client, app, monkeypatch, refund, counted, message, variance):
     sent = {'called': False}
 
     def fake_send(*_args, **_kwargs):
@@ -1519,21 +1524,22 @@ def test_an_over_pos_cashup_without_a_note_blocks_the_day_report(client, app, mo
     from app.routes import cash as cash_routes
     monkeypatch.setattr(cash_routes, '_send_document', fake_send)
     login(client)
-    _seed_payment(app, 500.0, method='card', day=TODAY, branch_id=1)
-    # R500 expected on card, R510 counted -> R10 over, cash side balanced.
-    _fill_sections(client, counted_cash='0', counted_card='510')
+    order_id = _seed_payment(app, 500.0, method='card', day=TODAY, branch_id=1)
+    if refund:
+        _seed_deposit_refund(app, order_id, refund)
+    _fill_sections(client, counted_cash='0', counted_card=counted)
 
     body = _submit_day_report(client).get_data(as_text=True)
-    assert _popup_messages(body) == [POS_OVER]
+    assert _popup_messages(body) == [message]
     _assert_no_inline_variance_banner(body)
-    assert 'Note required: over by R10.00' in body
+    assert f'Note required: {variance}' in body
     assert sent['called'] is False
     assert _recorded_submissions(app) == 0
 
     # The POS panel's own note is what releases it.
     client.post('/cash-up/pos', data={
-        'day': TODAY, 'branch': '1', 'counted_card': '510',
-        'pos_cash_up_notes': 'One card slip was rung up twice and reversed.',
+        'day': TODAY, 'branch': '1', 'counted_card': counted,
+        'pos_cash_up_notes': 'Terminal reconciliation checked.',
     }, follow_redirects=True)
     body = _submit_day_report(client).get_data(as_text=True)
 
@@ -1585,7 +1591,8 @@ def test_a_whitespace_only_note_still_counts_as_no_note(client, app, monkeypatch
     assert _recorded_submissions(app) == 0
 
 
-def test_a_balanced_cash_up_and_pos_needs_no_note(client, app, monkeypatch):
+@pytest.mark.parametrize(('refund', 'counted'), [(0, '300'), (300, '0'), (425.75, '-125.75')])
+def test_a_balanced_cash_up_and_pos_needs_no_note(client, app, monkeypatch, refund, counted):
     sent = {'called': False}
 
     def fake_send(*_args, **_kwargs):
@@ -1596,8 +1603,16 @@ def test_a_balanced_cash_up_and_pos_needs_no_note(client, app, monkeypatch):
     monkeypatch.setattr(cash_routes, '_send_document', fake_send)
     login(client)
     _seed_payment(app, 500.0, method='cash', day=TODAY, branch_id=1)
-    _seed_payment(app, 300.0, method='card', day=TODAY, branch_id=1, number='ORD-90002')
-    _fill_sections(client, counted_cash='500', counted_card='300')
+    order_id = _seed_payment(app, 300.0, method='card', day=TODAY, branch_id=1, number='ORD-90002')
+    if refund:
+        _seed_deposit_refund(app, order_id, refund)
+    _fill_sections(client, counted_cash='500', counted_card=counted)
+
+    page = client.get('/day-report?branch=1').get_data(as_text=True)
+    panel = page.split('pos-cashup-panel', 1)[1].split('</section>', 1)[0]
+    assert f'name="counted_card" value="{float(counted):.2f}"' in panel
+    assert 'Balanced' in panel
+    assert 'Note required:' not in panel
 
     body = _submit_day_report(client).get_data(as_text=True)
 
@@ -1606,6 +1621,33 @@ def test_a_balanced_cash_up_and_pos_needs_no_note(client, app, monkeypatch):
         assert message not in body, 'nothing is owed, so nothing is shown'
     assert 'Day report sent on Telegram for Branch 1' in body
     assert sent['called'] is True
+    assert _recorded_submissions(app) == 1
+
+
+def test_negative_pos_cashup_reaches_branch_and_combined_exports(client, app):
+    login(client)
+    order_id = _seed_payment(app, 100, method='card')
+    _seed_deposit_refund(app, order_id, 250.75)
+    _seed_payment(app, 40, method='card', branch_id=2, number='ORD-90002')
+    for branch, count in [('1', '-150.75'), ('2', '40'), ('3', '0')]:
+        response = client.post('/cash-up/pos', data={'day': TODAY, 'branch': branch, 'counted_card': count},
+                               follow_redirects=True)
+        assert b'POS cashup saved' in response.data
+
+    page = client.get('/day-report').get_data(as_text=True)
+    panel = page.split('pos-cashup-panel', 1)[1].split('</section>', 1)[0]
+    assert panel.count('-R110.75') == 2  # expected and counted
+    assert 'Balanced' in panel
+
+    for scope, amount in [('branch=1&', '-R150.75'), ('', '-R110.75')]:
+        csv_body = client.get(f'/cash-up/export.csv?{scope}day={TODAY}').get_data(as_text=True)
+        csv_amount = f'R-{amount[2:]}'  # preserve the legacy CSV sign position
+        assert f'POS Cashup,Expected card total,{csv_amount}' in csv_body
+        assert f'POS Cashup,POS/card counted,{csv_amount}' in csv_body
+        assert 'POS Cashup,Variance (counted - expected),R0.00 (Balanced)' in csv_body
+        cards = _card_values(client.get(f'/cash-up/report.pdf?{scope}day={TODAY}').data)
+        assert cards['Expected card total'] == amount
+        assert cards['POS/card counted'] == amount
 
 
 def test_the_sub_cent_tolerance_is_the_one_the_variance_labels_use(app):

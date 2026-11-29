@@ -266,7 +266,7 @@
       <input type="hidden" name="branch" value="{{ cash_day.branch_id }}">
       <input type="hidden" name="next" value="{{ cash_return }}">
       <div class="form-grid compact">
-        <label>POS/card counted<input type="number" step="0.01" min="0" name="counted_card" value="{% if cash_day.pos_cashed_up %}{{ '%.2f'|format(cash_day.counted_card) }}{% endif %}" placeholder="0.00" required></label>
+        <label>POS/card counted<input type="number" step="0.01" name="counted_card" value="{% if cash_day.pos_cashed_up %}{{ '%.2f'|format(cash_day.counted_card) }}{% endif %}" placeholder="0.00" required></label>
         <label>Expected card total<input value="{{ (cash_day.expected_card)|currency }}" disabled></label>
       </div>
       <label>Notes<textarea name="pos_cash_up_notes" rows="3">{{ cash_day.pos_cash_up_notes }}</textarea></label>

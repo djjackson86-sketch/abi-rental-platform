@@ -35,6 +35,7 @@ tuple method there, which is how /reports once 500'd in production only).
 from app.services.currency import format_currency
 from contextlib import nullcontext
 from datetime import date
+from math import isfinite
 
 from app.db import get_db, now
 from app.services.access import order_branch_clause, session_branch_scope_ids, session_primary_branch_id
@@ -767,7 +768,7 @@ def save_cash_up(day, counted_cash, notes=None, branch_id=None, user_id=None, ca
 
 
 def save_pos_cash_up(day, counted_card, branch_id=None, user_id=None, pos_cash_up_notes=''):
-    """Record the counted POS/card total for the day.
+    """Record the net POS/card total, which can be negative after refunds.
 
     Ticket ABI-341953127: the POS panel's Notes box is stored in
     ``pos_cash_up_notes``, its own column, so it never overwrites the cash-up
@@ -778,9 +779,10 @@ def save_pos_cash_up(day, counted_card, branch_id=None, user_id=None, pos_cash_u
     if not branch_id:
         raise ValueError('No depot is available to cash up POS')
     day = parse_business_day(day)
-    counted = _parse_amount(counted_card, 'Enter the POS card total counted for the day')
-    if counted < 0:
-        raise ValueError('Counted POS card total cannot be negative')
+    message = 'Enter the POS card total counted for the day'
+    counted = _parse_amount(counted_card, message)
+    if not isfinite(counted):
+        raise ValueError(message)
     db = get_db()
     cash_up_id = _ensure_day(day, branch_id, user_id)
     db.execute(
