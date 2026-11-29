@@ -83,7 +83,9 @@ def test_elapsed_hires_round_up_and_count_each_unit_independently(app):
         use = lambda d: trailer_service.bearing_usage(as_of=datetime.fromisoformat(d))
         at_threshold = use("2025-01-04T10:01")
         assert (at_threshold[a]["used_days"], at_threshold[a]["remaining_days"], at_threshold[a]["due"], at_threshold[a]["over_days"]) == (3, 0, True, 0)
-        assert (at_threshold[b]["used_days"], at_threshold[b]["remaining_days"], at_threshold[b]["due"]) == (2, 1, False)
+        # The archived hire was BOOKED for 30 days; a scan two days in must not
+        # shorten it - bearing days are the days the hire was charged for.
+        assert (at_threshold[b]["used_days"], at_threshold[b]["remaining_days"], at_threshold[b]["due"]) == (30, 0, True)
         assert use("2025-01-04T10:00")[a]["remaining_days"] == 1
         assert use("2025-01-05T10:01")[a]["over_days"] == 1
 
@@ -104,7 +106,9 @@ def test_actual_returns_revisions_and_unverifiable_records(app):
         row = get_db().execute("SELECT status, hire_returned_at FROM orders WHERE id=?", (oid,)).fetchone()
         assert row["status"] == "returned" and row["hire_returned_at"][:10] == local_now().date().isoformat()
         unit = trailer_service.bearing_usage(as_of=datetime(2025, 2, 1))[a]
-        assert unit["used_days"] == 3 and unit["unverified_hires"] == 3
+        # 11 booked days + 1 day + 4h charged as one day; the three records with
+        # an impossible/absent booked period or a bulk quantity stay unverified.
+        assert unit["used_days"] == 12 and unit["unverified_hires"] == 3
 
 
 def test_existing_cash_service_route_resets_only_bearings(app):

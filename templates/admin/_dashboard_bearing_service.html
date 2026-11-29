@@ -13,9 +13,9 @@
   {% if bearing_service.unconfigured %}<p class="form-help">{{ bearing_service.unconfigured }} trailer(s) have no interval configured.</p>{% endif %}
   {% if bearing_service.unverified %}
   <details>
-    <summary>Rental history needs review ({{ bearing_service.unverified|length }} trailer(s))</summary>
+    <summary>Hire records needing review ({{ bearing_service.unverified|length }} trailer(s))</summary>
     <ul>{% for trailer in bearing_service.unverified %}
-      <li>{{ trailer.name }} · {{ trailer.registration or trailer.sku or ('Inventory #' ~ trailer.id) }}: {{ trailer.unverified_hires }} hire(s) excluded</li>
+      <li>{{ trailer.name }} · {{ trailer.registration or trailer.sku or ('Inventory #' ~ trailer.id) }}: {{ trailer.unverified_hires }} hire(s) skipped: no booked dates</li>
     {% endfor %}</ul>
   </details>
   {% endif %}

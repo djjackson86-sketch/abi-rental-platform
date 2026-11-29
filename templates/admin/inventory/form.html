@@ -134,7 +134,7 @@
       <p>Model interval: {{ bearing.interval_days }} days · Used: {{ bearing.used_days }} rental days · Remaining: {{ bearing.remaining_days }} rental days</p>
       {% if bearing.due %}<p><strong>Due for service</strong> · {{ bearing.over_days }} days over</p>{% endif %}
       {% else %}<p>No bearing service interval configured for this model.</p>{% endif %}
-      {% if bearing.unverified_hires %}<p>{{ bearing.unverified_hires }} hire(s) excluded: verify the rental dates or unit quantity.</p>{% endif %}
+      {% if bearing.unverified_hires %}<p>{{ bearing.unverified_hires }} hire(s) skipped: no booked collection or return dates.</p>{% endif %}
       {% if bearing_csrf %}
       <div class="form-grid">
         <label>Model interval (days)<input form="bearing-interval-form" name="interval_days" type="number" min="1" max="999999999" step="1" required value="{{ bearing.interval_days or '' }}"></label>
@@ -142,7 +142,7 @@
       <p class="form-help">This setting applies to every trailer of this model, across branches.</p>
       <button form="bearing-interval-form" class="btn ghost" type="submit">Save bearing interval</button>
       {% elif not product.product_group_id %}<p class="form-help">Assign a trailer model in Inventory to configure its interval.</p>{% endif %}
-      <p class="form-help">Only a recorded Bearing service resets this trailer’s countdown. Partial rental days round up.</p>
+      <p class="form-help">Days come from the rental days charged on each hire (extra hours excluded, a hire under 24 hours still counts as one day). Only a recorded Bearing service resets the countdown.</p>
     </div>
     {% endif %}
     {% if service_history %}

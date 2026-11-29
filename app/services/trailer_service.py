@@ -75,25 +75,40 @@ def save_bearing_interval(group_id, value):
 
 
 def _hire_window(row, as_of):
-    # Older hires may not store actual handover/return times. Prefer actual
-    # times, then use scheduled times only when the actual value is absent.
-    start = parse_iso_datetime(row["picked_up_at"] or row["start_at"])
+    """Booked rental period for one hire - the dates the hire was invoiced on.
+
+    Bearing wear is counted from whole rental days, so the window comes from the
+    order's booked collection and booked return, never from the pickup/return
+    scans. A customer who collects a day late, or a return scanned at the
+    counter, used to move the window and could make the hire look impossible
+    ("returned before collected"), which dropped the hire from the count.
+    A hire that is still out keeps counting up to ``as_of``.
+    """
+    start = parse_iso_datetime(row["start_at"])
+    end = parse_iso_datetime(row["end_at"])
     if row["status"] == "started":
-        end = as_of
-    else:
-        end = parse_iso_datetime(
-            (row["end_at"] if row["return_revised_at"] else None)
-            or row["hire_returned_at"] or row["return_scan_at"] or row["end_at"]
-        )
+        end = max(start or as_of, as_of)
     return start, end
+
+
+def _billed_days(start, end, extra_hours=0.0, revised=False):
+    """Days charged for the period, extra hours excluded, never below one day."""
+    from app.services.orders import billed_rental_days
+
+    return max(1, int(billed_rental_days(start, end, extra_hours, revised)))
 
 
 def bearing_usage(branch_id=None, product_id=None, as_of=None):
     """Rental-day allowance by physical Inventory ID, across all its depots.
 
-    Include partial days using the regular rental-day rounding, not charges.
-    Only started/returned hires and archived hires contribute. Malformed dates
-    or bulk quantities cannot be attributed and are surfaced for review.
+    Days come from what each hire was CHARGED: whole rental days from the booked
+    collection date to the booked return, extra hours excluded, never below one
+    day. Scan/actual handover times are deliberately ignored - a customer who
+    collects a day late, or a trailer returned with extra hours, moved the old
+    window and could drop a valid hire. Only started/returned hires and archived
+    hires contribute; a hire still out counts up to ``as_of``. Records with no
+    usable booked dates, or a bulk quantity that cannot be attributed to one
+    unit, are surfaced for review instead of being guessed.
     """
     from app.services.orders import rental_days
 
@@ -123,8 +138,8 @@ def bearing_usage(branch_id=None, product_id=None, as_of=None):
         WHERE p.product_type = 'rental' AND p.tracking_method = 'individual'
           AND p.quantity = 1 AND LOWER(COALESCE(g.name, '')) <> ?{clause}
     ), hires AS (
-        SELECT u.id AS unit_id, o.id, o.status, o.picked_up_at, o.start_at, o.end_at,
-               o.return_revised_at, o.hire_returned_at, o.return_scan_at, MAX(ABS(oi.quantity - 1)) AS invalid_quantity
+        SELECT u.id AS unit_id, o.id, o.status, o.start_at, o.end_at, o.extra_hours, o.return_revised_at,
+               MAX(ABS(oi.quantity - 1)) AS invalid_quantity
         FROM units u
         JOIN order_items oi ON oi.product_id = u.id
         JOIN orders o ON o.id = oi.order_id
@@ -132,8 +147,8 @@ def bearing_usage(branch_id=None, product_id=None, as_of=None):
            OR (o.status = 'archived' AND o.status_before_archive IN ('', 'returned'))
         GROUP BY u.id, o.id
     )
-    SELECT u.*, h.id AS order_id, h.status, h.picked_up_at, h.start_at, h.end_at,
-           h.return_revised_at, h.hire_returned_at, h.return_scan_at, h.invalid_quantity
+    SELECT u.*, h.id AS order_id, h.status, h.start_at, h.end_at, h.extra_hours,
+           h.return_revised_at, h.invalid_quantity
     FROM units u LEFT JOIN hires h ON h.unit_id = u.id"""
     rows = get_db().execute(sql, [as_of.date().isoformat(), OTHER_RENTAL_PRODUCTS_GROUP, *params]).fetchall()
     units = {}
@@ -147,17 +162,18 @@ def bearing_usage(branch_id=None, product_id=None, as_of=None):
         try:
             start, end = _hire_window(row, as_of)
             reset = parse_iso_datetime(row["reset_at"])
-            if not start or not end or end < start or start > as_of or row["invalid_quantity"]:
-                raise ValueError("Unverifiable hire")
+            if not start or not end or end < start or row["invalid_quantity"]:
+                raise ValueError("Hire without usable booked dates")
         except (ValueError, OverflowError):
             unit["unverified_hires"] += 1
             continue
-        end = min(end, as_of)
         if reset is not None:
             if end <= reset:
                 continue
             start = max(start, reset)
-        unit["used_days"] += rental_days(start, end)
+        unit["used_days"] += _billed_days(
+            start, end, float(row["extra_hours"] or 0), bool(row["return_revised_at"])
+        )
     for unit in units.values():
         interval = unit["interval_days"]
         balance = interval - unit["used_days"] if interval else None
