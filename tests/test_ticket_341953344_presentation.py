@@ -21,7 +21,7 @@ def seed(app):
         empty = make_customer(db, 'No History Client')
         oid = add_order(db, 'PRESENTATION-344', cid, 'returned', 100)
         no_trailer = add_order(db, 'NO-TRAILER-344', cid, 'draft', 0)
-        for sku, kind in [('TR-001-999', 'rental'), ('A9B8C7D6', 'rental'),
+        for sku, kind in [('TR-098-999', 'rental'), ('A9B8C7D6', 'rental'),
                           ('12', 'rental'), ('', 'rental'), ('ABC', 'rental'),
                           ('SALE-555', 'sale'), ('SERVICE-666', 'service')]:
             pid = db.execute('INSERT INTO products(name,sku,product_type,created_at) VALUES (?,?,?,?)',
@@ -36,13 +36,18 @@ def test_prefixes_display_only_batched_and_stable(app, client):
     cid, empty, oid, no_trailer = seed(app)
     with app.app_context():
         db = get_db()
+        missing_skus = add_order(db, 'MISSING-SKUS-344', cid, 'draft', 0)
+        db.execute("""INSERT INTO order_items(order_id, product_id)
+                    SELECT ?, id FROM products WHERE product_type='rental' AND sku IN ('', 'ABC')""",
+                   (missing_skus,))
+        db.commit()
         before = [tuple(row) for row in db.execute('SELECT * FROM products').fetchall()]
         orders = list_orders()
         queries = []
         db.set_trace_callback(queries.append)
         result = order_trailer_prefixes(orders)
         db.set_trace_callback(None)
-        assert result == {oid: '001, 987, 12, —, —'}
+        assert result == {oid: '098, 987, 12'}
         assert len(queries) == 1
         assert no_trailer not in result
         assert order_trailer_prefixes([]) == {}
@@ -59,10 +64,14 @@ def test_prefixes_display_only_batched_and_stable(app, client):
     assert 'TRAILER' in [th.text for th in soup.select('.orders-table th')]
     rows = soup.select('.orders-table tbody tr')
     values = {row.select_one('td strong').text: row.select('td')[4].get_text(strip=True) for row in rows}
-    assert values == {'PRESENTATION-344':'001, 987, 12, —, —','NO-TRAILER-344':'—'}
-    filtered = client.get('/orders?query=PRESENTATION&status=returned&branch=1').text
-    assert 'PRESENTATION-344' in filtered and 'NO-TRAILER-344' not in filtered
-    assert '001, 987, 12, —, —' in filtered
+    assert values == {'PRESENTATION-344': '098, 987, 12', 'NO-TRAILER-344': '—', 'MISSING-SKUS-344': '—'}
+    filtered = client.get('/orders?query=PRESENTATION&status=returned&branch=1')
+    assert filtered.status_code == 200
+    rows = BeautifulSoup(filtered.text, 'html.parser').select('.orders-table tbody tr')
+    assert len(rows) == 1
+    order_number = rows[0].select_one('td strong')
+    assert order_number is not None and order_number.text == 'PRESENTATION-344'
+    assert rows[0].select('td')[4].get_text(strip=True) == '098, 987, 12'
 
 
 def test_prefixes_chunk_large_visible_list(app):
@@ -76,21 +85,23 @@ def test_prefixes_chunk_large_visible_list(app):
 
 
 def test_load_more_keeps_trailer_values(app, client):
-    cid, _, oid, _ = seed(app)
+    cid, _, _, _ = seed(app)
     with app.app_context():
         db = get_db()
-        pid = db.execute('SELECT product_id FROM order_items WHERE order_id=? ORDER BY id',(oid,)).fetchone()[0]
+        trailers = db.execute("SELECT id FROM products WHERE sku IN ('TR-098-999', 'ABC') ORDER BY id").fetchall()
         for i in range(27):
             new_id = add_order(db,f'PAGE-{i:02d}',cid,'returned',10)
-            db.execute('INSERT INTO order_items(order_id,product_id) VALUES (?,?)',(new_id,pid))
+            for trailer in trailers:
+                db.execute('INSERT INTO order_items(order_id,product_id) VALUES (?,?)', (new_id, trailer[0]))
         db.commit()
     login(client)
     soup = BeautifulSoup(client.get('/orders?query=PAGE-&status=returned').text,'html.parser')
     assert len(soup.select('.orders-table tbody tr')) == 25
+    assert all(row.select('td')[4].text == '098' for row in soup.select('.orders-table tbody tr'))
     link = soup.select_one('.load-more-row a')['href']
     more = BeautifulSoup(client.get(link).text,'html.parser')
     assert len(more.select('.orders-table tbody tr')) == 27
-    assert all(row.select('td')[4].text == '001' for row in more.select('.orders-table tbody tr'))
+    assert all(row.select('td')[4].text == '098' for row in more.select('.orders-table tbody tr'))
     assert more.select_one('#new-items') is not None
 
 
@@ -182,7 +193,7 @@ def test_browser_desktop_mobile(app, client, lazy, query):
                     actions.screenshot(path=str(output/f'customer-{lazy}-{width}.png'))
                 assert page.goto(f'http://127.0.0.1:{server.server_port}/orders?query=PRESENTATION&status=returned&branch=1',wait_until='networkidle').status == 200
                 assert page.locator('.orders-table th').nth(4).inner_text() == 'TRAILER'
-                assert page.locator('.orders-table tbody td').nth(4).inner_text() == '001, 987, 12, —, —'
+                assert page.locator('.orders-table tbody td').nth(4).inner_text() == '098, 987, 12'
                 assert page.get_by_role('searchbox',name='Search orders').input_value() == 'PRESENTATION'
                 assert not errors
                 context.close()

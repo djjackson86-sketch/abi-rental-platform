@@ -290,7 +290,8 @@ def order_trailer_prefixes(orders):
                 continue
             seen.add(key)
             digits = "".join(char for char in (row["sku"] or "") if char in "0123456789")
-            prefixes.setdefault(row["order_id"], []).append(digits[:3] or "—")
+            if digits:
+                prefixes.setdefault(row["order_id"], []).append(digits[:3])
     return {order_id: ", ".join(values) for order_id, values in prefixes.items()}
 
 
